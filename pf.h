@@ -27,18 +27,22 @@
 #define PF_WH   4
 #define PF_WHEN 5
 
-/* ---- source (read class only; wh64/wh64en rejected) ---- */
+/* ---- read-class prefetch on an arbitrary base register ----
+ * RPF(base,o) prefetches the line DIST*64+o bytes ahead of base.  Used for the
+ * source stream(s) of memcpy/memmove/memcmp/memchr.  wh64/wh64en rejected. */
 #if   SRC_PF == PF_NONE
-# define SRC_PF_AT(o)
+# define RPF(base,o)
 #elif SRC_PF == PF_R
-# define SRC_PF_AT(o)	ldl  $31, (DIST*64+(o))($17)
+# define RPF(base,o)	ldl  $31, (DIST*64+(o))(base)
 #elif SRC_PF == PF_M
-# define SRC_PF_AT(o)	lds  $f31, (DIST*64+(o))($17)
+# define RPF(base,o)	lds  $f31, (DIST*64+(o))(base)
 #elif SRC_PF == PF_MEN
-# define SRC_PF_AT(o)	ldt  $f31, (DIST*64+(o))($17)
+# define RPF(base,o)	ldt  $f31, (DIST*64+(o))(base)
 #else
-# error "SRC_PF: wh64/wh64en are write hints, invalid on the source"
+# error "SRC_PF: wh64/wh64en are write hints, invalid on a read stream"
 #endif
+/* memcpy/memmove source lives in $17 */
+#define SRC_PF_AT(o)	RPF($17, o)
 
 /* ---- destination ---- */
 #if   DST_PF == PF_NONE

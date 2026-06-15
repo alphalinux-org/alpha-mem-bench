@@ -1,15 +1,14 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 /* Self-timing parameter-sweep driver for the mem* search kernels.
  *
- *   KIND 0 = memcpy   (fn(dst, src, n))
- *   KIND 1 = memset   (fn(dst, c,   n))
+ *   KIND 0 = memcpy / memmove   fn(dst, src, n) -> dst
+ *   KIND 1 = memset             fn(dst, c,   n) -> dst
+ *   KIND 2 = memcmp             fn(a,   b,   n) -> sign
+ *   KIND 3 = memchr             fn(s,   c,   n) -> ptr|NULL
  *
- * Built once against a generated config list (configs.inc, CFG(fn,src,dst,dist)).
- * Modes:
- *   verify              correctness-check every config vs libc, print PASS/FAIL
- *   hot   SZ AL [it]    time every config, buffers resident
- *   cold  SZ AL [it]    time every config, buffers walked >> cache
- * Emits CSV: fn,src_pf,dst_pf,dist,mode,size,align,cyc_per_call
+ * Built once against a generated config list (configs.inc, CFG(fn,src,dst,dist,shape)).
+ * Modes: verify | hot SZ AL [it] | cold SZ AL [it].
+ * Emits CSV: fn,src_pf,dst_pf,dist,shape,mode,size,align,cyc_per_call.
  * Cycles via rpcc (32-bit), min over reps, pinned externally with taskset.
  */
 #include <stdio.h>
@@ -21,17 +20,26 @@
 #define KIND 0
 #endif
 
-#if KIND == 0
-typedef void *(*memfn)(void *, const void *, size_t);
-#define CALL(f,dst,src,val,n) (f)((dst),(src),(n))
+typedef void *(*cpyfn)(void *, const void *, size_t);
+typedef void *(*setfn)(void *, int, size_t);
+typedef int   (*cmpfn)(const void *, const void *, size_t);
+typedef void *(*chrfn)(const void *, int, size_t);
+
+#if   KIND == 0
 #define NAME "memcpy"
-#else
-typedef void *(*memfn)(void *, int, size_t);
-#define CALL(f,dst,src,val,n) (f)((dst),(int)(val),(n))
+#define CALLV(f,d,s,v,n) ((unsigned long)(uintptr_t)((cpyfn)(f))((d),(s),(n)))
+#elif KIND == 1
 #define NAME "memset"
+#define CALLV(f,d,s,v,n) ((unsigned long)(uintptr_t)((setfn)(f))((d),(int)(v),(n)))
+#elif KIND == 2
+#define NAME "memcmp"
+#define CALLV(f,d,s,v,n) ((unsigned long)(long)((cmpfn)(f))((d),(s),(n)))
+#elif KIND == 3
+#define NAME "memchr"
+#define CALLV(f,d,s,v,n) ((unsigned long)(uintptr_t)((chrfn)(f))((s),0,(n)))
 #endif
 
-struct cfg { const char *name; memfn fn; int src_pf, dst_pf, dist, shape; };
+struct cfg { const char *name; void *fn; int src_pf, dst_pf, dist, shape; };
 
 #ifndef CONFIGS_FILE
 #define CONFIGS_FILE "configs.inc"
@@ -39,7 +47,7 @@ struct cfg { const char *name; memfn fn; int src_pf, dst_pf, dist, shape; };
 #define CFG(fn,s,d,dist,shape) extern void *fn();
 #include CONFIGS_FILE
 #undef CFG
-#define CFG(fn,s,d,dist,shape) { #fn, (memfn)fn, s, d, dist, shape },
+#define CFG(fn,s,d,dist,shape) { #fn, (void *)fn, s, d, dist, shape },
 static struct cfg cfgs[] = {
 #include CONFIGS_FILE
 };
@@ -51,29 +59,27 @@ static const char *pfname(int p) {
 	return (p >= 0 && p <= 5) ? n[p] : "?";
 }
 
-static inline uint32_t rpcc(void) {
-	return (uint32_t)__builtin_alpha_rpcc();
-}
+static inline uint32_t rpcc(void) { return (uint32_t)__builtin_alpha_rpcc(); }
 
-#define HOT_BUF  (8UL  * 1024 * 1024)
+#define HOT_BUF  (8UL   * 1024 * 1024)
 #define COLD_BUF (128UL * 1024 * 1024)
 
 static char *sbuf, *dbuf;
+volatile unsigned long g_sink;
 
-/* one timed run of cfg c; returns min cyc/call over reps */
+/* min cyc/call over reps */
 static double bench(struct cfg *c, int cold, size_t size, size_t align,
 		    unsigned long iters, int reps)
 {
 	uint32_t best = 0xffffffffu;
+	unsigned long sink = 0;
 	for (int r = 0; r < reps; r++) {
 		uint32_t t0, t1;
 		if (!cold) {
 			char *src = sbuf + align, *dst = dbuf + align;
 			t0 = rpcc();
-			for (unsigned long i = 0; i < iters; i++) {
-				CALL(c->fn, dst, src, i, size);
-				__asm__ __volatile__("" : : "r"(dst) : "memory");
-			}
+			for (unsigned long i = 0; i < iters; i++)
+				sink += CALLV(c->fn, dst, src, i, size);
 			t1 = rpcc();
 		} else {
 			size_t step = (size + align + 127) & ~(size_t)63;
@@ -82,51 +88,73 @@ static double bench(struct cfg *c, int cold, size_t size, size_t align,
 			size_t off = 0;
 			t0 = rpcc();
 			for (unsigned long i = 0; i < iters; i++) {
-				char *src = sbuf + off + align;
-				char *dst = dbuf + off + align;
-				CALL(c->fn, dst, src, i, size);
-				__asm__ __volatile__("" : : "r"(dst) : "memory");
+				char *src = sbuf + off + align, *dst = dbuf + off + align;
+				sink += CALLV(c->fn, dst, src, i, size);
 				off += step;
 				if (off >= span) off = (off - span) & 63;
 			}
 			t1 = rpcc();
 		}
-		uint32_t d = t1 - t0;		/* 32-bit wrap is automatic */
+		uint32_t d = t1 - t0;
 		if (d < best) best = d;
 	}
+	g_sink += sink;
 	return (double)best / (double)iters;
 }
 
-/* libc reference, wrapped to the same prototype */
-#if KIND == 0
-static void *ref(void *d, const void *s, size_t n) { return memcpy(d, s, n); }
-#else
-static void *ref(void *d, int s, size_t n) { return memset(d, s, n); }
-#endif
-
+/* ---- correctness vs libc ---- */
 static int verify_one(struct cfg *c)
 {
 	enum { PAD = 64, MAX = 4200 };
-	static unsigned char src[MAX + 2*PAD], a[MAX + 2*PAD], b[MAX + 2*PAD];
-	for (size_t i = 0; i < sizeof src; i++) src[i] = (unsigned char)(i*7+3);
+	static unsigned char A[MAX + 2*PAD], B[MAX + 2*PAD], S[MAX + 2*PAD];
+	for (size_t i = 0; i < sizeof S; i++) S[i] = (unsigned char)(i*7 + 3);
+
 	for (size_t size = 0; size <= 4100; size += (size > 200 ? 17 : 1)) {
-		for (int sa = 0; sa < 8; sa++) {
-			for (int da = 0; da < 8; da++) {
-				memset(a, 0x5a, sizeof a);
-				memset(b, 0x5a, sizeof b);
-				unsigned char *pa = a + PAD + da, *pb = b + PAD + da;
-				unsigned char *ps = src + PAD + sa;
-				void *r;
-#if KIND == 0
-				r = c->fn(pa, ps, size); ref(pb, ps, size);
-#else
-				int val = (int)(size*131 + sa);
-				r = c->fn(pa, val, size); ref(pb, val, size);
-#endif
-				if (r != pa || memcmp(a, b, sizeof a))
-					return 0;
+	    for (int sa = 0; sa < 8; sa++) {
+		for (int da = 0; da < 8; da++) {
+			unsigned char *pa = A + PAD + da, *pb = B + PAD + da;
+			unsigned char *ps = S + PAD + sa;
+#if KIND == 0    /* memcpy / memmove (forward, non-overlapping) */
+			memset(A, 0x5a, sizeof A); memset(B, 0x5a, sizeof B);
+			void *r = ((cpyfn)c->fn)(pa, ps, size);
+			memcpy(pb, ps, size);
+			if (r != pa || memcmp(A, B, sizeof A)) return 0;
+#elif KIND == 1  /* memset */
+			memset(A, 0x5a, sizeof A); memset(B, 0x5a, sizeof B);
+			int v = (int)(size*131 + sa);
+			void *r = ((setfn)c->fn)(pa, v, size);
+			memset(pb, v, size);
+			if (r != pa || memcmp(A, B, sizeof A)) return 0;
+#elif KIND == 2  /* memcmp: equal, and one differing byte at a few positions */
+			memcpy(pa, ps, size); memcpy(pb, ps, size);
+			int g = ((cmpfn)c->fn)(pa, pb, size), e = memcmp(pa, pb, size);
+			if ((g > 0) - (g < 0) != (e > 0) - (e < 0)) return 0;
+			if (size) {
+				size_t pos[3] = { 0, size/2, size-1 };
+				for (int k = 0; k < 3; k++) {
+					unsigned char save = pb[pos[k]];
+					pb[pos[k]] ^= 0x80;
+					g = ((cmpfn)c->fn)(pa, pb, size);
+					e = memcmp(pa, pb, size);
+					if ((g>0)-(g<0) != (e>0)-(e<0)) return 0;
+					pb[pos[k]] = save;
+				}
 			}
+#elif KIND == 3  /* memchr: target present at various spots, and absent */
+			memcpy(pa, ps, size);
+			int tests = size ? 4 : 1;
+			for (int k = 0; k < tests; k++) {
+				int c2; size_t pos = 0;
+				if (k == 3 || !size) { c2 = 0xAA;          /* force absent */
+					for (size_t j=0;j<size;j++) if(pa[j]==0xAA) pa[j]^=1; }
+				else { pos = (k==0)?0:(k==1)?size/2:size-1; c2 = pa[pos]; }
+				void *g = ((chrfn)c->fn)(pa, c2, size);
+				void *e = memchr(pa, c2, size);
+				if (g != e) return 0;
+			}
+#endif
 		}
+	    }
 	}
 	return 1;
 }
@@ -151,7 +179,7 @@ int main(int argc, char **argv)
 	size_t align = argc > 3 ? strtoul(argv[3], NULL, 0) : 0;
 	unsigned long iters = argc > 4 ? strtoul(argv[4], NULL, 0) : 0;
 	int reps = argc > 5 ? atoi(argv[5]) : 3;
-	if (!iters) {				/* auto-scale: ~4e8 cycles total */
+	if (!iters) {
 		iters = 400000000UL / (size + 100);
 		if (iters < 50) iters = 50;
 		if (iters > 4000000) iters = 4000000;
@@ -161,9 +189,23 @@ int main(int argc, char **argv)
 	if (posix_memalign((void **)&sbuf, 8192, bufsz)) return 1;
 	if (posix_memalign((void **)&dbuf, 8192, bufsz)) return 1;
 	memset(sbuf, 0x5a, bufsz);
-	memset(dbuf, 0, bufsz);
+#if KIND == 2
+	memset(dbuf, 0x5a, bufsz);	/* equal buffers -> full-length compare */
+#else
+	memset(dbuf, 0, bufsz);		/* memchr (KIND 3) scans sbuf for absent 0 */
+#endif
 
-	struct cfg libc = { "libc", (memfn)ref, -1, -1, 0, 0 };
+	/* libc reference as a baseline row */
+#if   KIND == 0
+	void *reffn = (void *)memcpy;
+#elif KIND == 1
+	void *reffn = (void *)memset;
+#elif KIND == 2
+	void *reffn = (void *)memcmp;
+#else
+	void *reffn = (void *)memchr;
+#endif
+	struct cfg libc = { "libc", reffn, -1, -1, 0, 0 };
 	for (int i = -1; i < NCFG; i++) {
 		struct cfg *c = (i < 0) ? &libc : &cfgs[i];
 		double cpc = bench(c, cold, size, align, iters, reps);
