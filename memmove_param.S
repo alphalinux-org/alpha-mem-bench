@@ -38,6 +38,7 @@ FN:
 	.frame $30,0,$26,0
 	.prologue 0
 
+	DST_PF_INIT
 	mov	$16, $0
 	ble	$18, $ret
 	subq	$16, $17, $1		# dst - src

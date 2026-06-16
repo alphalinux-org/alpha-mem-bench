@@ -6,6 +6,7 @@ build_memset/
 search_memcpy
 search_memset
 bench_*
+!bench_*.c
 verify_mc
 verify_ms
 v
