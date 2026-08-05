@@ -3,12 +3,14 @@
 # cmp_mc.sh <benchA> <benchB> [iters]  -- side by side, two perf passes:
 #   pass1 r1,r4 = cycles, mbox replays   (these pair on the EV67 PMU)
 #   pass2 r2,r3 = retired instr, Bcache miss / long-latency probes
-# Pinned to core 1.  Run via sudo (PMU).  cols: c/call, mbox, bcache, IPC.
+# Pinned to the last online CPU (uniprocessor boxes have no core 1).  Run via
+# sudo (PMU).  cols: c/call, mbox, bcache, IPC.
+pin=$(( $(getconf _NPROCESSORS_ONLN) - 1 ))
 A="$1"; B="$2"; iters="${3:-2000000}"
 
 run() {  # $1 bin $2 size $3 align $4 iters -> "c/call mbox bcache IPC"
-  o1=$(taskset -c 1 perf stat -e r1,r4 -- ./"$1" "$2" "$3" "$4" 2>&1)
-  o2=$(taskset -c 1 perf stat -e r2,r3 -- ./"$1" "$2" "$3" "$4" 2>&1)
+  o1=$(taskset -c "$pin" perf stat -e r1,r4 -- ./"$1" "$2" "$3" "$4" 2>&1)
+  o2=$(taskset -c "$pin" perf stat -e r2,r3 -- ./"$1" "$2" "$3" "$4" 2>&1)
   r1=$(echo "$o1" | awk '/r1/{gsub(",","",$1);print $1}')
   r4=$(echo "$o1" | awk '/r4/{gsub(",","",$1);print $1}')
   r2=$(echo "$o2" | awk '/r2/{gsub(",","",$1);print $1}')
