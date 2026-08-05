@@ -4,6 +4,9 @@
  * ev6 memcpy; only the 64-byte unrolled loop is parametrized via pf.h.
  *
  *   cc -DFN=mc_... -DSRC_PF=.. -DDST_PF=.. -DDIST=.. -c memcpy_param.S
+ *
+ * -DUSE_AS_MEMPCPY builds the same kernel as mempcpy, which differs only in
+ * returning dest + n, following the glibc convention.
  */
 #ifndef FN
 #error "define FN (function name)"
@@ -40,7 +43,11 @@ FN:
 	.prologue 0
 
 	DST_PF_INIT
-	mov	$16, $0
+#ifdef USE_AS_MEMPCPY
+	addq	$16, $18, $0		# mempcpy returns dest + n
+#else
+	mov	$16, $0			# memcpy returns dest
+#endif
 	ble	$18, $nomore
 	xor	$16, $17, $1
 	and	$1, 7, $1
@@ -150,8 +157,12 @@ $tailb:
 	nop
 
 $misaligned:
-	mov	$0, $4
-	and	$0, 7, $1
+	/* Derive the working dest pointer and its alignment from $16, not from
+	   $0.  They are the same for memcpy, but $0 carries dest + n under
+	   USE_AS_MEMPCPY.  $16 is still the original dest here, and is free to
+	   be used as scratch in $misq once $4 holds it.  */
+	mov	$16, $4
+	and	$16, 7, $1
 	beq	$1, $dest0
 	nop
 

@@ -19,6 +19,7 @@ so the search and the bench tools exercise identical code.
 | kernel | function | notes |
 |--------|----------|-------|
 | `memcpy_param.S`  | `memcpy`  | source + destination prefetch |
+| `memcpy_param.S`  | `mempcpy` | same kernel with `-DUSE_AS_MEMPCPY`; returns dest + n |
 | `memmove_param.S` | `memmove` | direction dispatch; forward path is the memcpy bulk loop, backward path is a byte loop for overlap |
 | `memset_param.S`  | `memset`  | destination prefetch only |
 | `memcmp_param.S`  | `memcmp`  | dual read stream, xor-accumulate per block, byte locate on mismatch |
@@ -99,6 +100,7 @@ to libc over many sizes and alignments:
 | verifier | checks |
 |----------|--------|
 | `verify_mc.c`         | `memcpy_test` |
+| `verify_mp.c`         | `mempcpy_test`, bytes copied and the returned dest + n |
 | `verify_ms.c`         | `memset_test` |
 | `verify_mm_overlap.c` | `memmove_test`, including overlap and the backward path |
 | `verify_cmp.c`        | `memcmp_test` |
@@ -108,6 +110,14 @@ For example:
 
     cc -O2 -mcpu=ev6 -DFN=memcpy_test -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128 \
        -c memcpy_param.S -o k.o && cc verify_mc.c k.o -o v && ./v
+
+These are worth running under `qemu-alpha` on a fast machine as well as on real
+hardware. Emulation says nothing about timing, but it exercises far more
+size/alignment combinations per minute than an EV7 does, which is what
+correctness bugs in the alignment paths need:
+
+    alpha-linux-gnu-gcc -O2 -mcpu=ev6 -static -DFN=memcpy_test ... verify_mc.c
+    qemu-alpha ./v
 
 ## 4. Is the assembly still worth it?
 
