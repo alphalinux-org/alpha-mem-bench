@@ -22,6 +22,7 @@ static double run(int (*f)(const void*,const void*,size_t),
 			off += step; if (off >= span) off = (off - span) & 63;
 		}
 		uint32_t d = rpcc() - t0; if (d < best) best = d;
+		(void)sink;
 	}
 	return (double)best / it;
 }

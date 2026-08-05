@@ -26,6 +26,7 @@ int main(int argc, char **argv)
 			off += step; if (off >= span) off = (off - span) & 63;
 		}
 		uint32_t d = rpcc() - t0; if (d < best) best = d;
+		(void)sink;
 	}
 	printf("size=%-7zu  %.1f cyc/call\n", size, (double)best / it);
 	return 0;

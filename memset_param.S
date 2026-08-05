@@ -8,6 +8,9 @@
 #ifndef FN
 #error "define FN (function name)"
 #endif
+/* memset has no source stream, so a -DSRC_PF= from the caller is ignored
+   rather than warned about.  */
+#undef SRC_PF
 #define SRC_PF 0
 #ifndef DST_PF
 #define DST_PF 0
