@@ -1,14 +1,12 @@
 # build artifacts
 *.o
 configs.inc
-build_memcpy/
-build_memset/
-search_memcpy
-search_memset
+build_*/
+search_*
 bench_*
 !bench_*.c
-verify_mc
-verify_ms
+verify_*
+!verify_*.c
 v
 # results
 results_*.csv
