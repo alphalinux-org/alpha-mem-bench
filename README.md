@@ -1,7 +1,8 @@
 # alpha-mem-bench
 
-Tooling to find and validate optimal `memcpy`/`memset` implementations on Alpha
-(21264 / 21364, i.e. EV6 / EV7). Two complementary tools:
+Tooling to find and validate optimal `memcpy`, `memmove`, `memset`, `memcmp` and
+`memchr` implementations on Alpha (21264 / 21364, i.e. EV6 / EV7). Two
+complementary tools:
 
 1. **Parameter search** — sweeps prefetch type, distance, and loop block size;
    self-times every config with `rpcc`; ranks them per CPU. Use it to *find* the
@@ -10,19 +11,26 @@ Tooling to find and validate optimal `memcpy`/`memset` implementations on Alpha
    `perf` and report cyc/call, **Mbox replays**, **Bcache misses**, and **IPC**.
    Use it to *explain* a result at the microarchitecture level.
 
-Everything builds from two parametrized kernels (`memcpy_param.S`,
-`memset_param.S`) driven by `pf.h`, so the search and the bench tools exercise
-identical code.
+Everything builds from one parametrized kernel per function, driven by `pf.h`,
+so the search and the bench tools exercise identical code.
 
 ## Parametrized kernels
 
-`memcpy_param.S` / `memset_param.S` emit one function (name from `-DFN=`) with a
-64-byte-aligned unrolled loop controlled by:
+| kernel | function | notes |
+|--------|----------|-------|
+| `memcpy_param.S`  | `memcpy`  | source + destination prefetch |
+| `memmove_param.S` | `memmove` | direction dispatch; forward path is the memcpy bulk loop, backward path is a byte loop for overlap |
+| `memset_param.S`  | `memset`  | destination prefetch only |
+| `memcmp_param.S`  | `memcmp`  | dual read stream, xor-accumulate per block, byte locate on mismatch |
+| `memchr_param.S`  | `memchr`  | single read stream, SWAR zero-byte test, byte locate on hit |
+
+Each emits one function (name from `-DFN=`) with a 64-byte-aligned unrolled loop
+controlled by:
 
 | define | meaning | values |
 |--------|---------|--------|
-| `SRC_PF` | source prefetch (memcpy only) | `0` none `1` read `2` mod `3` modEN |
-| `DST_PF` | dest prefetch | `0`-`3` as above, `4` wh64 `5` wh64en |
+| `SRC_PF` | source prefetch (read streams) | `0` none `1` read `2` mod `3` modEN |
+| `DST_PF` | dest prefetch (memcpy/memmove/memset) | `0`-`3` as above, `4` wh64 `5` wh64en |
 | `DIST`   | prefetch distance, in 64B lines | e.g. 4, 8, 12 |
 | `SHAPE`  | bytes copied/set per loop iteration | 64, 128, 256 |
 
@@ -36,17 +44,23 @@ software-pipelining is not an axis (21264/21364 are out-of-order).
 ## 1. Parameter search
 
     sh search.sh memcpy                                   # default grid
+    sh search.sh memmove
     sh search.sh memset
+    sh search.sh memcmp
+    sh search.sh memchr
     sh search.sh memcpy "1024 65536" "0 1" "4 8 12" "64 128"   # sizes/aligns/dists/shapes
 
-Builds every variant, sweeps size/align × hot/cold (pinned to core 1), writes
-`results_<fn>.csv`, and prints per-scenario winners plus an overall geomean
-ranking for hot and cold, labeled with the detected CPU. Config labels read
-`src/dst dN bS` = prefetch types, distance N lines, block S bytes.
+Builds every variant, sweeps size/align × hot/cold, writes `results_<fn>.csv`,
+and prints per-scenario winners plus an overall geomean ranking for hot and
+cold, labeled with the detected CPU. Config labels read `src/dst dN bS` =
+prefetch types, distance N lines, block S bytes.
+
+The sweep pins itself to the last online CPU. Uniprocessor boxes have no core 1,
+so a fixed `taskset -c 1` fails outright there.
 
 Correctness gate (verifies every config vs libc):
 
-    taskset -c 1 ./search_memcpy verify
+    taskset -c "$(($(getconf _NPROCESSORS_ONLN) - 1))" ./search_memcpy verify
 
 Files: `driver.c` (self-timer, `rpcc`, modes verify/hot/cold), `build_search.sh`
 (generates `configs.inc`, compiles all variants into one binary), `search.sh`.
@@ -72,14 +86,32 @@ memcpy harnesses: `harness_mc.c` (hot), `harness_mc_cold.c` (cold, walks >> L2).
 memset harnesses: `harness_ms.c`, `harness_ms_cold.c`. Build helpers `build_mc.sh`
 / `build_ms.sh` fix the symbol to `memcpy_test` / `memset_test`.
 
-Standalone correctness check:
+memmove, memcmp and memchr have no perf-counter harness; use the quick
+prod-vs-libc timers `bench_mm.c`, `bench_cmp.c` and `bench_chr.c` instead, or
+run them through the parameter search.
+
+## 3. Standalone correctness checks
+
+Each function has a verifier that links against one kernel build and compares it
+to libc over many sizes and alignments:
+
+| verifier | checks |
+|----------|--------|
+| `verify_mc.c`         | `memcpy_test` |
+| `verify_ms.c`         | `memset_test` |
+| `verify_mm_overlap.c` | `memmove_test`, including overlap and the backward path |
+| `verify_cmp.c`        | `memcmp_test` |
+| `verify_chr.c`        | `memchr_test` |
+
+For example:
 
     cc -O2 -mcpu=ev6 -DFN=memcpy_test -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128 \
        -c memcpy_param.S -o k.o && cc verify_mc.c k.o -o v && ./v
 
 ## Notes / caveats
 
-- Timing via `rpcc` (32-bit cycle counter), min over reps; always `taskset -c 1`.
+- Timing via `rpcc` (32-bit cycle counter), min over reps; always pinned to one
+  CPU.
 - **Never run two mem benchmarks at once, even on different cores** — the on-chip
   memory controller is shared; the tell is inflated/equalized cyc/call.
 - cyc/call is relative to the box's system libc; compare ratios, not absolutes.
@@ -94,3 +126,12 @@ Standalone correctness check:
   `b64`-`b128` — prefetch cuts long-latency Bcache misses ~90-96%.
 - `wh64` issued only one line ahead (the old glibc/kernel loop) is the bad case
   on EV7: it generates the Mbox replays without hiding the misses.
+
+## Licensing
+
+LGPL-2.1-or-later, the same license as the GNU C Library; see `LICENSE`. Files
+carry an `SPDX-License-Identifier` tag rather than a full notice.
+
+Matching glibc is deliberate: the kernels here exist to end up in glibc, and a
+routine that measures well should be submittable upstream without a licensing
+conversation first. Files taken from glibc keep their full original notice.
