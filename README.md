@@ -108,6 +108,22 @@ For example:
     cc -O2 -mcpu=ev6 -DFN=memcpy_test -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128 \
        -c memcpy_param.S -o k.o && cc verify_mc.c k.o -o v && ./v
 
+## 4. Is the assembly still worth it?
+
+`cmp_str.py` answers that for the glibc string functions, by comparing the
+benchtests JSON from two builds of the same tree — one with the Alpha assembly,
+one with it removed:
+
+    make bench BENCHSET=string-benchset
+    cp benchtests/bench-<fn>.out ~/benchres/asm-<fn>.json   # from the asm build
+    cp benchtests/bench-<fn>.out ~/benchres/gen-<fn>.json   # from the generic build
+    python3 cmp_str.py                # median gen/asm ratio + verdict per function
+    python3 cmp_str.py -d             # also dump the per-case timings
+
+Ratios are gen/asm, so above 1 means the assembly is faster. The verdict column
+calls a function `DROP-ok` when the assembly is within noise of generic C
+everywhere, which is the case worth acting on: deleting it.
+
 ## Notes / caveats
 
 - Timing via `rpcc` (32-bit cycle counter), min over reps; always pinned to one
