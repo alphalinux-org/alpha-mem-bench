@@ -7,7 +7,8 @@
 #        build_ms.sh tuned harness_ms_cold.c -DDST_PF=3 -DDIST=8 -DSHAPE=128
 set -e
 name="$1"; harness="$2"; shift 2
-cc -O2 -mcpu=ev6 -c "$harness" -o h_$name.o
-cc -O2 -mcpu=ev6 -DFN=memset_test "$@" -c memset_param.S -o ms_$name.o
-cc h_$name.o ms_$name.o -o bench_$name
+CC="${CC:-cc}"
+$CC -O2 -mcpu=ev6 -c "$harness" -o h_$name.o
+$CC -O2 -mcpu=ev6 -DFN=memset_test "$@" -c memset_param.S -o ms_$name.o
+$CC h_$name.o ms_$name.o -o bench_$name
 echo "built bench_$name"

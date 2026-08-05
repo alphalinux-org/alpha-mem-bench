@@ -70,6 +70,7 @@ Files: `driver.c` (self-timer, `rpcc`, modes verify/hot/cold), `build_search.sh`
 Build a single binary at a chosen config, then measure it:
 
     sh build_mc.sh tuned harness_mc_cold.c -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128
+    CC=alpha-linux-gnu-gcc sh build_mc.sh tuned harness_mc_cold.c ...   # or cross-build
     sudo sh cmp_mc.sh bench_base bench_tuned          # A/B, both counter passes
     sudo sh run.sh   bench_tuned                      # single-binary sweep
 

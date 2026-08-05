@@ -5,7 +5,7 @@
 # Run on the target alpha box.
 set -e
 fn="$1"; dists="${2:-2 4 6 8 12}"; shapes="${3:-64 128 256}"
-CC="cc -O2 -mcpu=ev6"
+CC="${CC:-cc} -O2 -mcpu=ev6"
 
 # KIND, kernel source, and the prefetch grids per function.
 # src/dst sets: 0 none 1 read 2 mod 3 modEN 4 wh64 5 wh64en (wh64* dest-only).
