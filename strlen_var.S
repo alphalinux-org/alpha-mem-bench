@@ -193,3 +193,5 @@ $found0:
 #error "bad VAR"
 #endif
 	.end strlen_impl
+
+	.section .note.GNU-stack,"",@progbits

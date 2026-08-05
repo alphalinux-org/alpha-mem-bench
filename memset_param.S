@@ -117,3 +117,5 @@ $done:
 	nop
 	nop
 	.end FN
+
+	.section .note.GNU-stack,"",@progbits

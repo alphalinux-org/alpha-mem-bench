@@ -107,3 +107,5 @@ $found:
 $ret:
 	ret	$31, ($26), 1
 	.end FN
+
+	.section .note.GNU-stack,"",@progbits

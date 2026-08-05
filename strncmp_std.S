@@ -157,3 +157,5 @@ $u_final:
 	br	$final
 
 	.end strncmp_impl
+
+	.section .note.GNU-stack,"",@progbits
