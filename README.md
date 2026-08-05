@@ -1,0 +1,96 @@
+# alpha-mem-bench
+
+Tooling to find and validate optimal `memcpy`/`memset` implementations on Alpha
+(21264 / 21364, i.e. EV6 / EV7). Two complementary tools:
+
+1. **Parameter search** — sweeps prefetch type, distance, and loop block size;
+   self-times every config with `rpcc`; ranks them per CPU. Use it to *find* the
+   best configuration on whatever box you run it on.
+2. **Perf-counter bench** — A/B and sweep scripts that run a chosen binary under
+   `perf` and report cyc/call, **Mbox replays**, **Bcache misses**, and **IPC**.
+   Use it to *explain* a result at the microarchitecture level.
+
+Everything builds from two parametrized kernels (`memcpy_param.S`,
+`memset_param.S`) driven by `pf.h`, so the search and the bench tools exercise
+identical code.
+
+## Parametrized kernels
+
+`memcpy_param.S` / `memset_param.S` emit one function (name from `-DFN=`) with a
+64-byte-aligned unrolled loop controlled by:
+
+| define | meaning | values |
+|--------|---------|--------|
+| `SRC_PF` | source prefetch (memcpy only) | `0` none `1` read `2` mod `3` modEN |
+| `DST_PF` | dest prefetch | `0`-`3` as above, `4` wh64 `5` wh64en |
+| `DIST`   | prefetch distance, in 64B lines | e.g. 4, 8, 12 |
+| `SHAPE`  | bytes copied/set per loop iteration | 64, 128, 256 |
+
+Prefetch hints (`pf.h`): read=`ldl $31` (ReadBlk), mod=`lds $f31` (ReadBlkMod,
+modify intent), modEN=`ldt $f31` (modify, evict-next), wh64/wh64en=write hints
+(dest only, auto-clamped near the buffer end). read/mod/modEN are reads only and
+safe to issue past the end of the region. `SHAPE` holds prefetch density constant
+(one prefetch per 64B line) so it isolates loop-overhead amortization; manual
+software-pipelining is not an axis (21264/21364 are out-of-order).
+
+## 1. Parameter search
+
+    sh search.sh memcpy                                   # default grid
+    sh search.sh memset
+    sh search.sh memcpy "1024 65536" "0 1" "4 8 12" "64 128"   # sizes/aligns/dists/shapes
+
+Builds every variant, sweeps size/align × hot/cold (pinned to core 1), writes
+`results_<fn>.csv`, and prints per-scenario winners plus an overall geomean
+ranking for hot and cold, labeled with the detected CPU. Config labels read
+`src/dst dN bS` = prefetch types, distance N lines, block S bytes.
+
+Correctness gate (verifies every config vs libc):
+
+    taskset -c 1 ./search_memcpy verify
+
+Files: `driver.c` (self-timer, `rpcc`, modes verify/hot/cold), `build_search.sh`
+(generates `configs.inc`, compiles all variants into one binary), `search.sh`.
+
+## 2. Perf-counter bench
+
+Build a single binary at a chosen config, then measure it:
+
+    sh build_mc.sh tuned harness_mc_cold.c -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128
+    sudo sh cmp_mc.sh bench_base bench_tuned          # A/B, both counter passes
+    sudo sh run.sh   bench_tuned                      # single-binary sweep
+
+The EV67 PMU has only 2 counters and a 2-bit select, so events co-schedule in
+fixed pairs. The scripts therefore make **two passes**:
+
+    perf -e r1,r4   # cycles, Mbox replay traps
+    perf -e r2,r3   # retired instructions, Bcache miss / long-latency probes
+
+reporting cyc/call, mbox, bcache, IPC. (`r3` directly shows whether prefetch is
+hiding misses; mbox shows store-stream replays from wh64.)
+
+memcpy harnesses: `harness_mc.c` (hot), `harness_mc_cold.c` (cold, walks >> L2).
+memset harnesses: `harness_ms.c`, `harness_ms_cold.c`. Build helpers `build_mc.sh`
+/ `build_ms.sh` fix the symbol to `memcpy_test` / `memset_test`.
+
+Standalone correctness check:
+
+    cc -O2 -mcpu=ev6 -DFN=memcpy_test -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128 \
+       -c memcpy_param.S -o k.o && cc verify_mc.c k.o -o v && ./v
+
+## Notes / caveats
+
+- Timing via `rpcc` (32-bit cycle counter), min over reps; always `taskset -c 1`.
+- **Never run two mem benchmarks at once, even on different cores** — the on-chip
+  memory controller is shared; the tell is inflated/equalized cyc/call.
+- cyc/call is relative to the box's system libc; compare ratios, not absolutes.
+- The EV67 PMU's ProfileMe mode (per-instruction PC/trap/mispredict/miss capture)
+  is *not* supported by Linux perf — aggregate counters only.
+
+## Findings so far (EV7 / AlphaServer, 1.3GHz)
+
+- **Hot:** light or no prefetch + large block (`b256` memcpy, `b128` memset) —
+  loop-overhead amortization dominates when data is resident.
+- **Cold:** `mod`/`modEN` (and `wh64en` for dest) at distance 8-12, block
+  `b64`-`b128` — prefetch cuts long-latency Bcache misses ~90-96%.
+- `wh64` issued only one line ahead (the old glibc/kernel loop) is the bad case
+  on EV7: it generates the Mbox replays without hiding the misses.
