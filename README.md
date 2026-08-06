@@ -154,6 +154,35 @@ everywhere, which is the case worth acting on: deleting it.
 - `wh64` issued only one line ahead (the old glibc/kernel loop) is the bad case
   on EV7: it generates the Mbox replays without hiding the misses.
 
+### strncmp: assembly is not worth it (EV68AL / UP1500, 796MHz)
+
+Measured with `bench_strncmp.c` against the system libc, 116 length ×
+alignment × stop-condition points. Median ratio **0.95**, and **0.81** at
+lengths ≥ 1023 — the assembly loses exactly where a string routine should win.
+It leads only at 1-3 byte strings, which is call overhead, not the loop.
+
+The reason is that there is nothing left to win: glibc's *generic*
+`string/strncmp.c` is already word-at-a-time (`strncmp_aligned_loop`,
+`strncmp_unaligned_loop`, `has_zero`, `index_first_zero_ne`), and on Alpha the
+compiler turns those into `cmpbge` and `cttz` — the same instructions the
+assembly uses. Disassembling the installed libc shows the same algorithm.
+`strncmp_std.S` is kept as the record of that measurement.
+
+### strlen: unrolling helps only long strings, and not safely
+
+Against VAR 0 (the current glibc assembly), on the same box:
+
+| variant | median | len ≥ 1023 | len ≤ 64 |
+|---------|--------|-----------|----------|
+| VAR 1 (2x unroll, page-safe) | 0.97 | **1.32** | **0.84** |
+| VAR 3 (prefetch only)        | 1.01 | 1.00      | 1.00     |
+| VAR 4 (2x unroll + prefetch) | 1.00 | 1.31      | 0.84     |
+
+Prefetch alone does nothing. Unrolling buys ~32% on long strings and gives back
+~16% on short ones, which is the case that dominates real strlen calls. The
+wider VAR 2/5/6 loops that might have paid for that are page-unsafe (see the
+note in `strlen_var.S`) and segfault in the guard test.
+
 ## Licensing
 
 LGPL-2.1-or-later, the same license as the GNU C Library; see `LICENSE`. Files

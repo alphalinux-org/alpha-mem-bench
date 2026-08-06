@@ -10,6 +10,14 @@
  *   VAR 6 = hybrid: scalar step until 32-aligned, then the 4x unrolled loop
  *
  * VAR 6 and the cttz-based tail need CIX, so build for ev67.
+ *
+ * PAGE SAFETY: VAR 2, 5 and 6 are NOT usable as a libc strlen.  The 4x loop
+ * loads four quads unconditionally, so it reads up to 32 bytes past the quad
+ * holding the terminating null and faults when the string ends near the end of
+ * a mapped page.  strlen_bench.c's guard test catches this, and all three do
+ * segfault on EV68 and under qemu-alpha.  They are kept because they bound what
+ * a 32B/iteration loop could buy; making one shippable needs the page-crossing
+ * guard that VAR 1 and 4 already have (16-byte-aligned 16-byte blocks).
  */
 	.arch ev6
 	.set noreorder
