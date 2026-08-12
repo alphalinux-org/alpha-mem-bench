@@ -20,6 +20,12 @@ The short version: verify, search coarsely, narrow the grid, confirm the winner,
 write down what the box said. Everything below runs on the target machine unless
 it says otherwise.
 
+The `Makefile` wraps the compile lines for the steps that are one-offs, so
+`make verify`, `make bench` and `make lint` save retyping them; `make help`
+lists the targets and the config they build at. The sweeps themselves stay in
+the shell scripts, and the steps below name the scripts directly since that is
+where the options are.
+
 **Step 0 — check the box.** All the scripts need `cc` (or `$CC`), `taskset` and
 a shell; the perf-counter tools additionally need `perf` and `sudo`. Linux only wires up
 the Alpha PMU on EV67 and later; on an earlier part `perf` will build and run
@@ -192,7 +198,13 @@ to libc over many sizes and alignments:
 | `verify_cmp.c`        | `memcmp_test` |
 | `verify_chr.c`        | `memchr_test` |
 
-For example:
+The Makefile builds and runs all six at a chosen config:
+
+    make verify                                   # defaults
+    make verify SRC_PF=2 DST_PF=3 DIST=8 SHAPE=128
+    make verify-mc                                # one of mc mp ms mm cmp chr
+
+or by hand, which is the same thing:
 
     cc -O2 -mcpu=ev6 -DFN=memcpy_test -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128 \
        -c memcpy_param.S -o k.o && cc verify_mc.c k.o -o v && ./v
@@ -202,8 +214,7 @@ hardware. Emulation says nothing about timing, but it exercises far more
 size/alignment combinations per minute than an EV7 does, which is what
 correctness bugs in the alignment paths need:
 
-    alpha-linux-gnu-gcc -O2 -mcpu=ev6 -static -DFN=memcpy_test ... verify_mc.c
-    qemu-alpha ./v
+    make verify CC=alpha-linux-gnu-gcc CFLAGS="-O2 -mcpu=ev6 -static" RUN=qemu-alpha
 
 ## 4. Is the assembly still worth it?
 
