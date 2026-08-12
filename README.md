@@ -20,11 +20,17 @@ The short version: verify, search coarsely, narrow the grid, confirm the winner,
 write down what the box said. Everything below runs on the target machine unless
 it says otherwise.
 
-The `Makefile` wraps the compile lines for the steps that are one-offs, so
-`make verify`, `make bench` and `make lint` save retyping them; `make help`
-lists the targets and the config they build at. The sweeps themselves stay in
-the shell scripts, and the steps below name the scripts directly since that is
-where the options are.
+If you want to hand the box a single command and come back later:
+
+    make collect
+
+That records what the machine is, runs the correctness gate, then sweeps all
+five functions and the strlen variants serially, keeping every CSV and log in
+`data-<host>-<date>/`. It is hours of work on old hardware, and it does not
+choose a winner for you; the steps below are the same thing done deliberately,
+which is what you want when you are narrowing in on a config. `make help` lists
+the individual targets. The sweeps themselves live in the shell scripts, and
+the steps below name the scripts directly since that is where the options are.
 
 **Step 0 — check the box.** All the scripts need `cc` (or `$CC`), `taskset` and
 a shell; the perf-counter tools additionally need `perf` and `sudo`. Linux only wires up

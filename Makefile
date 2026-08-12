@@ -31,9 +31,14 @@ VERIFIERS = v_mc v_mp v_ms v_mm v_cmp v_chr
 TIMERS    = t_mm t_cmp t_chr
 
 .PHONY: help lint verify $(addprefix verify-,mc mp ms mm cmp chr) \
-	bench search strlen clean
+	bench search strlen collect clean
+
+# Two mem benchmarks running at once share the memory controller and quietly
+# ruin each other's numbers, so never let -j hand out parallel jobs here.
+.NOTPARALLEL:
 
 help:
+	@echo 'make collect                 everything this box can report, into a directory'
 	@echo 'make lint                    shellcheck every script'
 	@echo 'make verify                  build + run all six verifiers vs libc'
 	@echo 'make verify-mc               just one (mc mp ms mm cmp chr)'
@@ -117,6 +122,41 @@ search:
 
 strlen:
 	sh strlen_run.sh
+
+# --- collect everything -----------------------------------------------------
+# One target for "I have a box nobody has tuned, take it away".  Records what
+# the machine is, gates on correctness, then sweeps every function serially and
+# keeps each CSV and log.  Hours on old hardware: the default grid is every
+# prefetch x distance x shape, five times over.  Narrow it with SEARCH_FNS= or
+# run the individual targets instead.
+#
+# Not included: the perf-counter A/B (cmp_mc.sh / run.sh).  Those compare two
+# specific configs, and which two is a decision you make after reading the
+# search results, not something to fix in advance.
+
+SEARCH_FNS  ?= memcpy memmove memset memcmp memchr
+COLLECT_DIR ?= data-$(shell uname -n)-$(shell date +%Y%m%d)
+
+collect:
+	@mkdir -p $(COLLECT_DIR)
+	@{ uname -a; echo; $(CC) --version 2>&1 | head -1; echo; cat /proc/cpuinfo; } \
+		> $(COLLECT_DIR)/env.txt
+	@echo "collecting into $(COLLECT_DIR)/ ..."
+	@{ $(MAKE) verify 2>&1; echo $$? > $(COLLECT_DIR)/.rc; } \
+		| tee $(COLLECT_DIR)/verify.log; \
+	  read rc < $(COLLECT_DIR)/.rc; rm -f $(COLLECT_DIR)/.rc; \
+	  [ "$$rc" = 0 ] || { echo "verify failed -- not timing a broken kernel"; exit 1; }
+	@for fn in $(SEARCH_FNS); do \
+		{ sh search.sh $$fn 2>&1; echo $$? > $(COLLECT_DIR)/.rc; } \
+			| tee $(COLLECT_DIR)/search-$$fn.log; \
+		read rc < $(COLLECT_DIR)/.rc; rm -f $(COLLECT_DIR)/.rc; \
+		[ "$$rc" = 0 ] || exit 1; \
+		mv results_$$fn.csv $(COLLECT_DIR)/; \
+	done
+	@sh strlen_run.sh 2>&1 | tee $(COLLECT_DIR)/strlen.log
+	@echo
+	@echo "done: $(COLLECT_DIR)/"
+	@echo "the rankings are in search-<fn>.log; the raw points in results_<fn>.csv"
 
 clean:
 	rm -f $(VERIFIERS) $(TIMERS) k_*.o h_*.o mc_*.o ms_*.o slb_* slb_*.err
