@@ -14,6 +14,92 @@ complementary tools:
 Everything builds from one parametrized kernel per function, driven by `pf.h`,
 so the search and the bench tools exercise identical code.
 
+## Bringing up a CPU nobody has tuned yet
+
+The short version: verify, search coarsely, narrow the grid, confirm the winner,
+write down what the box said. Everything below runs on the target machine unless
+it says otherwise.
+
+**Step 0 — check the box.** All the scripts need `cc` (or `$CC`), `taskset` and
+a shell; the perf-counter tools additionally need `perf` and `sudo`. Linux only wires up
+the Alpha PMU on EV67 and later; on an earlier part `perf` will build and run
+but has no events, so only the parameter search and
+the quick prod-vs-libc timers apply there. Note the CPU model, since it is what
+the results are about:
+
+    awk -F: '/cpu model/{print $2}' /proc/cpuinfo
+
+The build scripts pass `-O2 -mcpu=ev6`. That is a scheduling choice, not an ISA
+one, and it is what glibc builds with; leave it alone unless you specifically
+want to measure a different schedule, in which case edit `CC=` in
+`build_search.sh` (and `build_mc.sh` / `build_ms.sh`).
+
+**Step 1 — correctness before timing.** A config that computes the wrong answer
+can look fast. The alignment paths are where the bugs live, so exercise them
+somewhere fast first, under `qemu-alpha` on an x86 box (see §3), then gate the
+whole grid on the target:
+
+    sh build_search.sh memcpy
+    taskset -c "$(($(getconf _NPROCESSORS_ONLN) - 1))" ./search_memcpy verify
+
+**Step 2 — coarse search, one function at a time.** Start with the default grid.
+It builds every prefetch × distance × shape combination and sweeps size × align
+in both hot and cold modes:
+
+    sh search.sh memcpy
+    sh search.sh memset
+
+Do the functions **serially**. Never run two of these at once, even on a
+multiprocessor box: the memory controller is shared and the numbers silently
+converge (see the caveats below). A full default sweep is minutes to tens of
+minutes per function on old hardware; `sh search.sh memcpy "4096 65536"` gives a
+faster first look.
+
+**Step 3 — read the ranking.** `search.sh` prints per-scenario winners and an
+overall geomean ranking for hot and cold, and leaves `results_<fn>.csv` behind.
+The two rankings usually disagree, and that is the real result: hot workloads
+reward large blocks and little prefetch, cold ones reward prefetch at a distance.
+What you are looking for is which *prefetch type* and which *distance* win cold,
+because those are the axes that vary between Alpha generations.
+
+**Step 4 — narrow and re-run.** Take the winning neighborhood and re-sweep it
+with more sizes and both alignments, so the choice is not resting on one point:
+
+    sh search.sh memcpy "256 1024 4096 16384 65536 262144" "0 1 3" "6 8 10 12" "64 128"
+
+If the winner moves around between runs of the same grid, the difference is
+noise and either config is fine. Prefer the simpler one (less prefetch, smaller
+block) when they tie.
+
+**Step 5 — explain it, if the box has a PMU.** Build the winner and its nearest
+rival as standalone binaries and compare them under the counters. This is what
+distinguishes "the prefetch is hiding misses" from "the loop just got cheaper":
+
+    sh build_mc.sh tuned harness_mc_cold.c -DSRC_PF=2 -DDST_PF=3 -DDIST=8 -DSHAPE=128
+    sh build_mc.sh base  harness_mc_cold.c -DSRC_PF=0 -DDST_PF=0 -DDIST=8 -DSHAPE=64
+    sudo sh cmp_mc.sh bench_base bench_tuned
+
+A good cold config shows `bcache` (long-latency probes) collapsing without
+`mbox` (store-stream replays) blowing up. A config that trades one for the other
+is the `wh64`-too-close failure mode described in the findings.
+
+For `memmove`, `memcmp` and `memchr` there is no perf harness; use the
+prod-vs-libc timers instead, which take `size iters`:
+
+    cc -O2 -mcpu=ev6 -DFN=memcmp_test -DSRC_PF=2 -DDIST=8 -DSHAPE=128 \
+       -c memcmp_param.S -o k.o && cc bench_cmp.c k.o -o b
+    taskset -c "$(($(getconf _NPROCESSORS_ONLN) - 1))" ./b 65536 4000
+
+**Step 6 — sanity-check against the system libc.** Every ranking includes the
+box's own libc as a baseline row. If the best config only ties libc, the honest
+answer is that this CPU does not need a new kernel; that is a result worth
+recording too (see the strncmp and strlen sections below for what that looks
+like written up).
+
+**Step 7 — write it down.** Add a subsection to *Findings so far* with the CPU
+model and clock, the winning config for hot and cold, and the ratio against
+libc. The numbers are only meaningful attached to a specific part.
+
 ## Parametrized kernels
 
 | kernel | function | notes |
@@ -145,7 +231,9 @@ everywhere, which is the case worth acting on: deleting it.
 - The EV67 PMU's ProfileMe mode (per-instruction PC/trap/mispredict/miss capture)
   is *not* supported by Linux perf — aggregate counters only.
 
-## Findings so far (EV7 / AlphaServer, 1.3GHz)
+## Findings so far
+
+### memcpy / memset (EV7 / AlphaServer, 1.3GHz)
 
 - **Hot:** light or no prefetch + large block (`b256` memcpy, `b128` memset) —
   loop-overhead amortization dominates when data is resident.
