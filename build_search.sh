@@ -5,6 +5,8 @@
 # Run on the target alpha box.
 set -e
 fn="$1"; dists="${2:-2 4 6 8 12}"; shapes="${3:-64 128 256}"
+# $CC and $objs are deliberately unquoted where they are used below: both hold
+# lists of words that have to split (compiler + flags, and the object list).
 CC="${CC:-cc} -O2 -mcpu=ev6"
 
 # KIND, kernel source, and the prefetch grids per function.
@@ -30,9 +32,12 @@ for s in $srcset; do
         name="v_s${s}_d${d}_p${p}_b${b}"
         o="$bd/$name.o"
         if [ "$fn" = memset ]; then
-          $CC -DFN=$name -DDST_PF=$d -DDIST=$p -DSHAPE=$b -c "$SRC" -o "$o"
+          # shellcheck disable=SC2086
+          $CC "-DFN=$name" "-DDST_PF=$d" "-DDIST=$p" "-DSHAPE=$b" -c "$SRC" -o "$o"
         else
-          $CC -DFN=$name -DSRC_PF=$s -DDST_PF=$d -DDIST=$p -DSHAPE=$b -c "$SRC" -o "$o"
+          # shellcheck disable=SC2086
+          $CC "-DFN=$name" "-DSRC_PF=$s" "-DDST_PF=$d" "-DDIST=$p" "-DSHAPE=$b" \
+              -c "$SRC" -o "$o"
         fi
         echo "CFG($name, $s, $d, $p, $b)" >> "$inc"
         objs="$objs $o"
@@ -41,6 +46,8 @@ for s in $srcset; do
   done
 done
 
-$CC -DKIND=$KIND -DCONFIGS_FILE="\"$inc\"" -c driver.c -o "$bd/driver.o"
-$CC "$bd/driver.o" $objs -o search_$fn
+# shellcheck disable=SC2086
+$CC "-DKIND=$KIND" -DCONFIGS_FILE="\"$inc\"" -c driver.c -o "$bd/driver.o"
+# shellcheck disable=SC2086
+$CC "$bd/driver.o" $objs -o "search_$fn"
 echo "built search_$fn ($(wc -l < "$inc") configs)"

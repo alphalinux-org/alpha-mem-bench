@@ -19,12 +19,12 @@ pin=$(( $(getconf _NPROCESSORS_ONLN) - 1 ))
 cpu=$(awk -F: '/cpu model/{gsub(/ /,"",$2);print $2;exit}' /proc/cpuinfo)
 echo "# CPU=$cpu fn=$fn dists=[$dists] shapes=[$shapes]"
 
-csv=results_$fn.csv
-echo "fn,src,dst,dist,shape,mode,size,align,cyc_per_call" > $csv
+csv="results_$fn.csv"
+echo "fn,src,dst,dist,shape,mode,size,align,cyc_per_call" > "$csv"
 for mode in hot cold; do
   for size in $sizes; do
     for al in $aligns; do
-      taskset -c $pin ./search_$fn $mode $size $al >> $csv
+      taskset -c "$pin" "./search_$fn" "$mode" "$size" "$al" >> "$csv"
     done
   done
 done
@@ -43,7 +43,7 @@ END{
   for(i=1;i<=n;i++){split(k[i],f,"\t");
     sp=(bestv[k[i]]>0?lib[k[i]]/bestv[k[i]]:0);
     printf "%-5s %-8s %-3s | %-24s %10.1f %10.1f %6.2fx\n",f[1],f[2],f[3],best[k[i]],bestv[k[i]],lib[k[i]],sp}
-}' $csv
+}' "$csv"
 
 echo "=== overall ranking (geomean of cyc/call relative to libc, lower=better) ==="
 for m in hot cold; do
@@ -62,5 +62,5 @@ for m in hot cold; do
     for(i=1;i<=n;i++){order[++m]=byname[i]}
     for(i=1;i<=m;i++)for(j=i+1;j<=m;j++)if(g[order[j]]<g[order[i]]){t=order[i];order[i]=order[j];order[j]=t}
     for(i=1;i<=(m<8?m:8);i++)printf "  %6.3f  %s\n",g[order[i]],order[i]
-  }' $csv
+  }' "$csv"
 done

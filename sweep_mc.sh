@@ -5,7 +5,7 @@
 # Prints cyc/call per bin per size. Run via sudo.
 pin=$(( $(getconf _NPROCESSORS_ONLN) - 1 ))
 sizes="$1"; iters="$2"; shift 2
-bins="$@"
+bins="$*"
 printf "%-8s" "size"
 for b in $bins; do printf " %14s" "$b"; done; printf "\n"
 for size in $sizes; do

@@ -22,13 +22,13 @@ run() {  # $1 bin $2 size $3 align $4 iters -> "c/call mbox bcache IPC"
 printf "%-7s %-3s | %-38s | %-38s\n" size al "A=$A" "B=$B"
 printf "%-7s %-3s | %8s %11s %9s %5s | %8s %11s %9s %5s\n" \
   "" "" c/call mbox bcache IPC c/call mbox bcache IPC
+# A/B at natural alignment only; run.sh is the script that sweeps alignment.
+align=0
 for size in 64 128 256 512 1024 4096 16384 65536 262144; do
-  for align in 0; do
-    it=$iters
-    [ "$size" -ge 4096 ]   && it=$((iters/16))
-    [ "$size" -ge 65536 ]  && it=$((iters/128))
-    a=$(run "$A" "$size" "$align" "$it")
-    b=$(run "$B" "$size" "$align" "$it")
-    printf "%-7s %-3s | %s | %s\n" "$size" "$align" "$a" "$b"
-  done
+  it=$iters
+  [ "$size" -ge 4096 ]   && it=$((iters/16))
+  [ "$size" -ge 65536 ]  && it=$((iters/128))
+  a=$(run "$A" "$size" "$align" "$it")
+  b=$(run "$B" "$size" "$align" "$it")
+  printf "%-7s %-3s | %s | %s\n" "$size" "$align" "$a" "$b"
 done
